@@ -335,7 +335,10 @@ serveur Windows.
 
 ## Partie 4 — Activation du service RDP sous VirtualBox
 
+<img width="720" height="1280" alt="WhatsApp Image 2026-12-01 at 18 27 06" src="https://github.com/user-attachments/assets/3d8f0d9f-9a7a-4802-b33e-0a2db539a3a5" />
+
 Dans le cadre de la Partie 4 du TP, je n'ai pas pu configurer l'accès RDP sous VirtualBox. Dans les paramètres de ma machine virtuelle, l'onglet « Bureau à distance » (rubrique Affichage) est grisé et donc inaccessible, comme le montre la capture jointe. Ce serveur d'affichage distant (VRDE) ne fonctionne qu'avec l'Extension Pack de VirtualBox, qui n'est pas installé sur mon poste. Je n'ai donc pas pu activer le serveur ni tester la connexion depuis un client Windows. Les Parties 1, 2 et 3 ont en revanche été réalisées.
+
 | **Serveur SSH** | Ubuntu 24.04.3 LTS | `192.168.1.80` | `openssh-server` (`sshd`) |
 | **Client** | Windows | `192.168.1.9` | client OpenSSH intégré (PowerShell / invite de commandes) |
 
