@@ -1,351 +1,443 @@
-# TP SSH : Mise en place du protocole SSH
+# Déploiement et pilotage d'un serveur DHCP Kea
 
-> **Cours :** Services Réseaux Avancés — L3 GLSI, DGI / ESP — Année académique 2026-2027  
-> **Enseignant :** Dr GUEYE  
-> **Binôme :** Abdoul Aziz Diop & Aïssata Mbaye  
-> **TP n° 1**
+> **Cours :** Services Réseaux Avancés — L3 GLSI, DGI / ESP — Année académique 2026-2027
+> **Enseignant :** Dr GUEYE
+> **Binôme :** Abdoul Aziz Diop & Aïssata Mbaye
 
 ---
 
 ## Sommaire
 
-1. [Objectifs du TP](#1-objectifs-du-tp)
-2. [Rappel théorique sur SSH](#2-rappel-théorique-sur-ssh)
-3. [Environnement de travail](#3-environnement-de-travail)
-4. [Étape 1 — Installation du serveur SSH](#étape-1--installation-du-serveur-ssh)
-5. [Étape 2 — Connexion SSH depuis le client](#étape-2--connexion-ssh-depuis-le-client)
-6. [Étape 3 — Configuration des clés SSH](#étape-3--configuration-des-clés-ssh)
-7. [Étape 4 — Tunnel SSH en ligne de commande](#étape-4--tunnel-ssh-en-ligne-de-commande)
-8. [Problèmes rencontrés et solutions](#problèmes-rencontrés-et-solutions)
-9. [Observations de sécurité](#observations-de-sécurité)
-10. [Conclusion](#conclusion)
+1. [Introduction](#introduction)
+2. [Question 1 — Installation de Kea et configuration du subnet](#question-1--installation-de-kea-et-configuration-du-subnet)
+3. [Question 2 — Validation de la syntaxe et redémarrage du service](#question-2--validation-de-la-syntaxe-et-redémarrage-du-service)
+4. [Question 3 — Observation du cycle DORA avec Wireshark](#question-3--observation-du-cycle-dora-avec-wireshark)
+5. [Question 4 — Vérification de la réservation par adresse MAC](#question-4--vérification-de-la-réservation-par-adresse-mac)
+6. [Question 5 — Bascule vers MySQL et interrogation par l'API REST](#question-5--bascule-vers-mysql-et-interrogation-par-lapi-rest)
+7. [Conclusion](#conclusion)
 
 ---
 
-## 1. Objectifs du TP
+## Introduction
 
-Ce TP met en œuvre le protocole **SSH (Secure Shell)** dans un environnement hétérogène
-Windows / Linux. Il s'agit de :
+Ce TP consiste à déployer un serveur DHCP **Kea** et à le piloter jusqu'à son interrogation
+par API. Le serveur est une machine virtuelle Debian 12 (Kea 2.2.0, MariaDB 10.11), le client
+est le poste Windows hôte, et les deux communiquent par un réseau privé hôte VirtualBox.
 
-- installer et activer un **serveur OpenSSH** sur une machine Ubuntu ;
-- vérifier que le service écoute bien sur le port **22** ;
-- établir une connexion à distance depuis un **client Windows** ;
-- mettre en place une **authentification par clés** en remplacement du mot de passe ;
-- créer un **tunnel SSH** pour acheminer un autre protocole à travers la connexion chiffrée ;
-- dégager les bonnes pratiques de sécurisation d'un service SSH.
+Le rapport suit les cinq questions du sujet : configuration d'un subnet avec pool et
+réservation MAC, validation de la configuration, observation du cycle DORA à la capture
+réseau, vérification de la réservation, puis bascule du stockage des baux vers MySQL et
+lecture de ces baux par l'API REST.
 
----
+**Plan d'adressage retenu**
 
-## 2. Rappel théorique sur SSH
-
-**SSH** est un protocole qui permet d'ouvrir une session distante sur une machine et d'y
-exécuter des commandes, à travers un canal entièrement chiffré. Il remplace les protocoles
-historiques *Telnet*, *rlogin* et *FTP*, qui transmettaient identifiants et données en clair.
-
-| Caractéristique | Valeur |
+| Élément | Valeur |
 |---|---|
-| Port par défaut | **TCP 22** |
-| Couche OSI | Application (7) |
-| Modèle | Client / serveur |
-| Implémentation de référence | **OpenSSH** (`sshd` côté serveur, `ssh` côté client) |
-| Fichier de configuration serveur | `/etc/ssh/sshd_config` |
-
-**Les trois services rendus par SSH :**
-
-1. **Confidentialité** — tout le trafic est chiffré après négociation d'une clé de session.
-2. **Authentification** — du serveur (par sa clé d'hôte) *et* du client (mot de passe ou clé
-   publique).
-3. **Intégrité** — toute altération des données en transit est détectée.
-
-**Au-delà du terminal.** SSH sert aussi de transport pour d'autres usages : copie de fichiers
-(`scp`, `sftp`), redirection de ports (tunnels), redirection graphique X11, ou encore
-l'accès aux dépôts Git. C'est cette capacité de transport qui est exploitée à l'étape 4.
+| Réseau | `192.168.10.0/24` |
+| Serveur (interface `enp0s8`) | `192.168.10.1` |
+| Pool distribué | `192.168.10.100` – `192.168.10.200` |
+| Adresse réservée (hors pool) | `192.168.10.50` |
+| MAC réservée | `0a:00:27:00:00:0d` |
+| Durée de bail | 3600 s (renouvellement 900 s, rebind 1800 s) |
 
 ---
 
-## 3. Environnement de travail
+## Question 1 — Installation de Kea et configuration du subnet
 
-| Rôle | Système | Adresse IP | Outil utilisé |
-|---|---|---|---|
-| **Serveur SSH** | Ubuntu 24.04.3 LTS | `192.168.1.80` | `openssh-server` (`sshd`) |
-| **Client** | Windows | `192.168.1.9` | client OpenSSH intégré (PowerShell / invite de commandes) |
+> *Installer `kea-dhcp4-server` et configurer un subnet avec un pool et une réservation par
+> adresse MAC.*
 
-- **Réseau :** les deux machines sont sur le même réseau local `192.168.1.0/24`.
-- **Compte de test :** utilisateur `aicha`, créé au préalable sur le serveur distant.
-- **Remarque :** depuis Windows 10, le client OpenSSH est installé nativement ; les commandes
-  `ssh`, `scp` et `ssh-keygen` sont donc disponibles sans logiciel tiers comme PuTTY.
+### 1.1 Préparation du réseau
+
+Premier obstacle : le serveur DHCP intégré à VirtualBox répondait sur le réseau Host-Only à la
+place de Kea. Deux serveurs DHCP sur le même segment se seraient concurrencés, et c'est celui
+de VirtualBox qui aurait servi le client. Il fallait donc le désactiver avant toute chose.
+
+Le gestionnaire de VirtualBox confirme que le réseau Host-Only dispose bien de son propre
+serveur DHCP, actif :
+
+![Serveur DHCP de VirtualBox actif](captures/q1-installation-configuration/01-dhcp-virtualbox-actif.png)
+
+En ligne de commande, `Enabled: Yes` donne le même constat :
+
+```bat
+"C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" list dhcpservers
+```
+
+![Serveur DHCP VirtualBox — Enabled: Yes](captures/q1-installation-configuration/02-dhcpserver-enabled-yes.png)
+
+Désactivation, puis relecture de l'état. `Enabled` est passé à `No` :
+
+```bat
+"C:\Program Files\Oracle\VirtualBox\VBoxManage.exe" dhcpserver modify ^
+  --network="HostInterfaceNetworking-VirtualBox Host-Only Ethernet Adapter" --disable
+```
+
+![Serveur DHCP VirtualBox désactivé](captures/q1-installation-configuration/03-dhcpserver-desactive.png)
+
+La machine virtuelle est équipée de deux cartes réseau, chacune avec un rôle distinct. La
+première, en NAT, sert uniquement à l'accès Internet de la VM (installation des paquets) :
+
+![Carte 1 en NAT](captures/q1-installation-configuration/04-carte1-nat.png)
+
+La seconde est placée en réseau privé hôte, sur le même adaptateur que le poste Windows :
+c'est sur ce segment que le DHCP sera rendu.
+
+![Carte 2 en réseau privé hôte](captures/q1-installation-configuration/05-carte2-reseau-prive-hote.png)
+
+Côté Debian, les deux interfaces correspondantes sont bien présentes et actives, mais `enp0s8`
+n'a encore aucune adresse IPv4 :
+
+```bash
+ip a
+ip -br a
+```
+
+![Interfaces actives, enp0s8 sans adresse](captures/q1-installation-configuration/06-interfaces-sans-adresse.png)
+
+Le serveur a besoin d'une adresse fixe sur ce segment, puisque c'est lui qui en sera la
+passerelle annoncée. On lui attribue `192.168.10.1/24` :
+
+```bash
+sudo ip addr add 192.168.10.1/24 dev enp0s8
+sudo ip link set enp0s8 up
+ip -4 -br a
+```
+
+![Adresse attribuée à enp0s8](captures/q1-installation-configuration/07-adresse-enp0s8.png)
+
+### 1.2 Installation
+
+Trois paquets sont installés en une fois : le serveur DHCP lui-même, l'outil `kea-admin` qui
+servira à initialiser la base à la question 5, et MariaDB qui l'hébergera.
+
+```bash
+sudo apt install kea-dhcp4-server kea-admin mariadb-server
+```
+
+![Installation de Kea et de MariaDB](captures/q1-installation-configuration/08-installation-kea-mariadb.jpg)
+
+### 1.3 Configuration
+
+Le fichier d'origine est d'abord sauvegardé, afin de pouvoir y revenir en cas d'erreur :
+
+```bash
+cd /etc/kea
+sudo cp kea-dhcp4.conf kea-dhcp4.conf.old
+```
+
+Le fichier `/etc/kea/kea-dhcp4.conf` est ensuite repris section par section.
+
+**L'interface d'écoute.** Kea ne doit répondre que sur le réseau privé hôte, jamais sur la
+carte NAT :
+
+![Interface d'écoute dans la configuration](captures/q1-installation-configuration/09-conf-interface.png)
+
+**Les durées de bail et le subnet.** Le bail dure 3600 s ; le client tentera de le renouveler
+au bout de 900 s (`renew-timer`) et cherchera un autre serveur au bout de 1800 s
+(`rebind-timer`). Le subnet `192.168.10.0/24` distribue le pool `.100` à `.200`.
+
+![Durées de bail et déclaration du subnet](captures/q1-installation-configuration/10-conf-bail-et-subnet.png)
+
+**Les options et la réservation.** Le serveur annonce la passerelle `192.168.10.1`, les DNS
+`1.1.1.1` et `8.8.8.8`, et le domaine `glsi.local`. La réservation associe la MAC
+`0a:00:27:00:00:0d` — celle de la carte Ethernet 3 du poste Windows — à l'adresse
+`192.168.10.50`, avec le nom d'hôte `windows-client`.
+
+![Options DHCP et réservation par MAC](captures/q1-installation-configuration/11-conf-options-et-reservation.png)
+
+> **Point important :** l'adresse réservée `192.168.10.50` est **en dehors du pool**
+> `.100`–`.200`. C'est la règle à respecter, sans quoi Kea pourrait attribuer cette même
+> adresse à une autre machine avant que le poste réservé ne la demande.
+
+> **Remarque sur la capture :** le bloc `lease-database` y apparaît déjà en `mysql`. Cette
+> copie d'écran a été prise après la bascule réalisée à la question 5 ; à ce stade du TP, le
+> backend était encore `memfile`.
 
 ---
 
-## Étape 1 — Installation du serveur SSH
+## Question 2 — Validation de la syntaxe et redémarrage du service
 
-### 1.1 Installation et activation du service
+> *Valider la syntaxe (`kea-dhcp4 -t`) puis redémarrer le service.*
 
-```bash
-sudo apt update
-sudo apt install openssh-server
-sudo systemctl enable ssh
-sudo systemctl start ssh
-```
-
-![Activation du service SSH](captures/01-installation-ssh/01-activation-service.png)
-
-`apt update` actualise la liste des paquets disponibles et `apt install openssh-server`
-installe le serveur SSH. `enable` active son lancement automatique au démarrage, tandis que
-`start` le démarre immédiatement.
-
-> La distinction entre les deux est importante : `start` ne vaut que pour la session en cours,
-> `enable` crée le lien symbolique qui fera démarrer le service à chaque amorçage du système.
-
-### 1.2 Vérification du statut du service
+Kea refuse de démarrer sur un fichier JSON invalide, et une simple virgule manquante suffit.
+La validation hors ligne évite de couper le service pour rien : elle relit la configuration
+sans toucher au serveur en cours d'exécution.
 
 ```bash
-sudo systemctl status ssh
+sudo kea-dhcp4 -t /etc/kea/kea-dhcp4.conf
+sudo systemctl restart kea-dhcp4-server
 ```
 
-![Statut du service SSH](captures/01-installation-ssh/02-statut-service.png)
+La validation ne renvoie aucune erreur. Elle confirme au passage que Kea écoute sur `enp0s8`
+et que le subnet `192.168.10.0/24` est pris en compte avec les temporisations attendues
+(t1 = 900, t2 = 1800, valid-lifetime = 3600) :
 
-Le statut **active (running)** et **enabled** confirme que le service tourne et démarrera à
-chaque *boot*. Les lignes « *Server listening on 0.0.0.0 port 22* » et « *:: port 22* »
-montrent qu'il écoute sur toutes les interfaces, en IPv4 et en IPv6.
+![Validation de la configuration](captures/q2-validation-redemarrage/01-validation-syntaxe.png)
 
-### 1.3 Vérification de l'ouverture du port 22
+Le service est ensuite interrogé : il est `active (running)` et activé au démarrage.
 
 ```bash
-netstat -anp | grep -w 22
+systemctl status kea-dhcp4-server --no-pager
 ```
 
-![Port 22 en écoute](captures/01-installation-ssh/03-port-22-en-ecoute.png)
-
-L'état **LISTEN** prouve que le serveur SSH écoute sur le port 22, en `tcp` comme en `tcp6`.
-L'accessibilité depuis le réseau dépend en plus du pare-feu, que l'on contrôle avec :
-
-```bash
-sudo ufw status
-sudo ufw allow 22/tcp     # ou : sudo ufw allow OpenSSH
-```
-
-> `netstat` étant en voie de remplacement, l'équivalent moderne est
-> `ss -tlnp | grep :22`.
+![Statut du service kea-dhcp4-server](captures/q2-validation-redemarrage/02-statut-service.png)
 
 ---
 
-## Étape 2 — Connexion SSH depuis le client
+## Question 3 — Observation du cycle DORA avec Wireshark
 
-La syntaxe générale de connexion est :
+> *Provoquer une demande d'adresse depuis le client et observer le cycle DORA avec Wireshark.*
+
+### 3.1 État initial du client
+
+Wireshark est installé sur Windows, et la capture lancée sur l'interface Ethernet 3
+(VirtualBox Host-Only) avec le filtre `bootp`.
+
+Avant toute demande, la carte ne porte qu'une adresse `169.254.147.112` et n'a pas de
+passerelle : c'est une adresse **APIPA**, que Windows s'attribue lui-même faute de réponse
+DHCP. Elle confirme qu'aucun serveur ne sert encore ce segment.
+
+```bat
+ipconfig /all
+```
+
+![Client sans adresse DHCP](captures/q3-cycle-dora/01-client-sans-adresse.png)
+
+### 3.2 Incident : aucune réponse du serveur
+
+Au premier essai, Wireshark n'affichait que des **Discover**, sans aucun **Offer**. Le
+diagnostic a été mené depuis le serveur, pour déterminer si les requêtes y parvenaient :
 
 ```bash
-ssh utilisateur@adresse_ip_du_serveur
+sudo tcpdump -i enp0s8 -n port 67 or port 68
 ```
 
-où `utilisateur` est le compte **cible sur le serveur** et non celui du poste client. Dans
-notre cas :
+![tcpdump : requêtes reçues, aucune réponse](captures/q3-cycle-dora/02-tcpdump-requetes-sans-reponse.png)
 
-```powershell
-ssh aicha@192.168.1.80
-```
-
-### 2.1 Validation de l'empreinte du serveur
-
-![Validation de l'empreinte de la clé du serveur](captures/02-connexion-client/01-validation-empreinte.png)
-
-À la première connexion, SSH demande de valider l'empreinte de la clé du serveur pour éviter
-une attaque de **l'homme du milieu**. En répondant « yes », cette clé est enregistrée dans le
-fichier `known_hosts` et sera vérifiée automatiquement aux connexions suivantes.
-
-Le message précise ici que la même clé d'hôte est déjà connue sous une autre adresse
-(`192.168.1.171`) : c'est normal lorsque le serveur a changé d'adresse IP, par exemple après
-un nouveau bail DHCP, car l'empreinte est liée à la machine et non à son adresse.
-
-> Si, à l'inverse, l'empreinte **change** pour une adresse déjà connue, SSH affiche un
-> avertissement en gros caractères et refuse la connexion. Il ne faut jamais supprimer la
-> ligne concernée de `known_hosts` sans avoir d'abord vérifié la cause du changement.
-
-### 2.2 Session établie
-
-![Session SSH établie sur le serveur](captures/02-connexion-client/02-session-etablie.png)
-
-La bannière d'accueil d'Ubuntu 24.04.3 LTS s'affiche et l'invite devient `aicha@...:~$` :
-le terminal pilote désormais la machine distante. La ligne *Last login* indique la date et
-l'adresse de la connexion précédente, information utile pour repérer un accès non autorisé.
-
----
-
-## Étape 3 — Configuration des clés SSH
-
-L'authentification par mot de passe est vulnérable aux attaques par force brute.
-L'authentification **par clés** repose sur une paire asymétrique : la **clé privée** reste
-secrète sur le client, la **clé publique** est déposée sur le serveur. Le serveur envoie un
-défi que seul le détenteur de la clé privée peut résoudre — le secret ne circule jamais sur
-le réseau.
-
-### 3.1 Génération de la paire de clés
-
-```powershell
-ssh-keygen
-```
-
-![Génération de la paire de clés](captures/03-cles-ssh/01-generation-cle-ssh-keygen.png)
-
-`ssh-keygen` génère une paire de clés : la clé privée reste secrète sur le client et la clé
-publique est déposée sur le serveur. Ici l'algorithme est **ED25519** (choix par défaut), plus
-moderne et plus court que RSA à sécurité équivalente, et la **passphrase vide** permet une
-connexion sans saisie mais expose la clé en cas de vol du poste.
-
-Le *randomart* affiché est une représentation graphique de l'empreinte : il permet à l'œil
-humain de comparer rapidement deux clés, sans lire la chaîne SHA256 caractère par caractère.
-
-### 3.2 Vérification de la présence du dossier `.ssh`
-
-![Présence du dossier .ssh](captures/03-cles-ssh/02-presence-dossier-ssh.png)
-
-### 3.3 Contenu du dossier `.ssh`
-
-![Contenu du dossier .ssh](captures/03-cles-ssh/03-contenu-dossier-ssh.png)
-
-Le dossier contient la clé privée `id_ed25519` et sa clé publique `id_ed25519.pub`.
-La différence de taille est caractéristique : environ 460 octets pour la clé privée contre
-une centaine pour la clé publique, qui tient sur une seule ligne.
-
-**Seul le fichier `.pub` doit quitter le poste client.** La clé privée ne se copie jamais sur
-un serveur.
-
-### 3.4 Copie de la clé publique vers le serveur
-
-```powershell
-scp $env:USERPROFILE\.ssh\id_ed25519.pub aicha@192.168.1.80:~
-```
-
-![Copie de la clé publique vers le serveur](captures/03-cles-ssh/04-copie-cle-publique.png)
-
-La clé publique est envoyée au serveur, mais elle ne sert qu'une fois **ajoutée au fichier
-`~/.ssh/authorized_keys`** du serveur. Côté serveur, il reste donc à exécuter :
+Les requêtes de la MAC `0a:00:27:00:00:0d` arrivent bien au serveur, mais rien n'en repart :
+le problème est donc chez Kea, pas sur le réseau. Le journal du service donne la cause :
 
 ```bash
-mkdir -p ~/.ssh
-cat ~/id_ed25519.pub >> ~/.ssh/authorized_keys
-chmod 700 ~/.ssh
-chmod 600 ~/.ssh/authorized_keys
+journalctl -u kea-dhcp4-server
 ```
 
-Les **permissions sont impératives** : `sshd` refuse purement et simplement d'utiliser un
-fichier `authorized_keys` accessible en écriture par d'autres utilisateurs, et l'échec est
-silencieux côté client, qui retombe sur l'authentification par mot de passe. Dès que ces
-étapes sont faites, la connexion se fait sans mot de passe.
-
-> Sous Linux, l'ensemble de l'opération tient en une commande : `ssh-copy-id aicha@192.168.1.80`.
-> Cet utilitaire n'est pas fourni avec le client OpenSSH de Windows, d'où le passage par `scp`.
-
----
-
-## Étape 4 — Tunnel SSH en ligne de commande
-
-Le principe repose sur la mise en place d'un **tunnel sécurisé** utilisant le protocole SSH
-entre un client et un serveur, afin de permettre le transport d'autres protocoles tels que
-FTP, HTTP ou MySQL. En d'autres termes, il s'agit d'acheminer différents types de données à
-travers un port autorisé.
-
-### 4.1 Ouverture du tunnel
-
-```powershell
-ssh -L 1024:127.0.0.1:80 aicha@192.168.1.80
+```
+DHCPSRV_OPEN_SOCKET_FAIL: the interface enp0s8 has no IPv4 addresses configured
 ```
 
-![Ouverture du tunnel SSH](captures/04-tunnel-ssh/01-ouverture-du-tunnel.png)
+Kea avait démarré **avant** que `enp0s8` ne reçoive son adresse, et n'avait donc ouvert aucune
+socket d'écoute. L'adresse ayant été posée à la main, elle n'avait pas survécu au
+redémarrage de la machine. Après l'avoir remise et relancé le service, le journal affiche
+`listening on interface enp0s8`.
 
-> **NB :** le compte utilisateur `aicha` a préalablement été créé sur le serveur distant.
+### 3.3 Résultat
 
-L'option `-L 1024:127.0.0.1:80` redirige le **port local 1024** vers le **port 80 du
-serveur**, où `127.0.0.1` désigne le serveur lui-même. Tout le trafic passe dans la connexion
-SSH chiffrée.
+Après correction, les quatre paquets du cycle apparaissent, tous porteurs du même identifiant
+de transaction `0x2ad5fffb` :
 
-La syntaxe se lit de gauche à droite :
-
-```
--L  <port local> : <hôte vu depuis le serveur> : <port distant>
-     1024          127.0.0.1                     80
-```
-
-L'hôte du milieu est résolu **depuis le serveur**. Mettre `127.0.0.1` vise donc le serveur
-lui-même ; on pourrait tout aussi bien y mettre l'adresse d'une troisième machine accessible
-seulement depuis le serveur — c'est précisément l'intérêt du procédé, qui permet de rebondir
-vers un réseau autrement inaccessible.
-
-> La redirection inverse existe également : `-R` expose un port du poste client sur le
-> serveur, et `-D` crée un proxy SOCKS dynamique.
-
-### 4.2 Accès au service à travers le tunnel
-
-![Accès au site via localhost:1024](captures/04-tunnel-ssh/02-acces-via-localhost-1024.png)
-
-Le site est atteint via `localhost:1024` : le navigateur du client croit dialoguer avec une
-ressource locale, alors que la requête traverse le tunnel jusqu'au serveur web distant.
-
-**Point important :** le chiffrement est assuré par **le tunnel SSH et non par TLS**. Le
-message « Ce site est sécurisé avec Let's Encrypt » affiché sur la page n'est donc pas ce qui
-sécurise cet accès — c'est un simple contenu HTML, et l'URL reste d'ailleurs en `http://`.
-Ce contre-exemple illustre bien qu'il ne faut pas confondre ce qu'une page *affiche* et ce qui
-protège réellement la communication.
-
----
-
-## Problèmes rencontrés et solutions
-
-| Problème | Cause | Solution appliquée |
+| Paquet | Émetteur | Destination |
 |---|---|---|
-| `Connection refused` | Service `sshd` arrêté | `sudo systemctl start ssh` puis vérification par `status` |
-| `Connection timed out` | Port 22 bloqué par le pare-feu | `sudo ufw allow 22/tcp` |
-| Avertissement d'empreinte inconnue | Première connexion à cet hôte | Validation de l'empreinte, enregistrée dans `known_hosts` |
-| Mot de passe toujours demandé malgré la clé | Clé publique non ajoutée à `authorized_keys`, ou permissions trop larges | `chmod 700 ~/.ssh` et `chmod 600 ~/.ssh/authorized_keys` |
-| `ssh-copy-id` introuvable sous Windows | Utilitaire absent du client OpenSSH de Windows | Transfert par `scp` puis ajout manuel à `authorized_keys` |
-| Port local déjà utilisé lors de l'ouverture du tunnel | Un autre service occupe le port choisi | Choisir un port libre supérieur à 1024 |
+| **D**iscover | Client | `255.255.255.255` (diffusion) |
+| **O**ffer | Serveur | `192.168.10.50` |
+| **R**equest | Client | `255.255.255.255` (diffusion) |
+| **A**CK | Serveur | `192.168.10.50` |
+
+![Cycle DORA capturé dans Wireshark](captures/q3-cycle-dora/03-cycle-dora-wireshark.png)
+
+Le détail de l'Offer est la preuve attendue : le champ *Your (client) IP address* vaut
+`192.168.10.50` et *Client MAC address* vaut `0a:00:27:00:00:0d`. Le serveur propose donc bien
+l'adresse réservée à la machine visée par la réservation.
+
+![Détail du paquet Offer](captures/q3-cycle-dora/04-detail-du-offer.png)
 
 ---
 
-## Observations de sécurité
+## Question 4 — Vérification de la réservation par adresse MAC
 
-SSH est un service directement exposé aux attaques automatisées : un port 22 ouvert sur
-Internet reçoit des tentatives de connexion en continu. Les bonnes pratiques suivantes
-s'imposent :
+> *Vérifier que le poste dont la MAC est réservée reçoit systématiquement l'adresse fixée.*
 
-- **Désactiver l'authentification par mot de passe** une fois les clés en place, dans
-  `/etc/ssh/sshd_config` :
-  ```
-  PasswordAuthentication no
-  PubkeyAuthentication yes
-  ```
-  *À ne faire qu'après avoir vérifié que la connexion par clé fonctionne, sous peine de se
-  verrouiller hors du serveur.*
-- **Interdire la connexion directe en root** : `PermitRootLogin no`, puis utiliser `sudo`.
-- **Protéger la clé privée par une passphrase**, et utiliser un agent (`ssh-agent`) pour
-  éviter de la saisir à chaque connexion. La passphrase vide utilisée dans ce TP ne se
-  justifie qu'en environnement de laboratoire.
-- **Changer le port d'écoute** : réduit fortement le bruit des scans automatisés, sans
-  constituer une protection à part entière.
-- **Installer `fail2ban`** pour bannir automatiquement les adresses enchaînant les échecs
-  d'authentification.
-- **Restreindre les comptes autorisés** avec les directives `AllowUsers` ou `AllowGroups`.
-- **Filtrer les adresses sources** au niveau du pare-feu lorsque c'est possible.
-- **Surveiller les journaux** (`/var/log/auth.log`) et la ligne *Last login* à chaque
-  connexion.
-- **Vérifier systématiquement l'empreinte** présentée à la première connexion, par un canal
-  indépendant : c'est le seul moment où une attaque de l'homme du milieu peut passer
-  inaperçue.
+Une attribution correcte peut relever du hasard : si le pool est libre, le serveur peut
+reproduire la même adresse plusieurs fois de suite sans qu'une réservation soit en cause. La
+demande a donc été répétée à plusieurs reprises, par `ipconfig /release` puis
+`ipconfig /renew`, ainsi que par désactivation et réactivation de la carte.
+
+Premier bail obtenu, à 21:22:09 :
+
+![Premier bail](captures/q4-reservation/01-premier-bail.png)
+
+Second bail, obtenu à 21:37:50 après une nouvelle demande :
+
+![Second bail](captures/q4-reservation/02-second-bail.png)
+
+Les deux captures montrent des baux distincts, mais des paramètres identiques : adresse
+`192.168.10.50`, masque `255.255.255.0`, passerelle et serveur DHCP `192.168.10.1`, DNS
+`1.1.1.1` et `8.8.8.8`, suffixe `glsi.local`. La réservation est donc bien respectée à chaque
+demande.
+
+---
+
+## Question 5 — Bascule vers MySQL et interrogation par l'API REST
+
+> *Basculer le backend vers MySQL (`kea-admin db-init`) et interroger les baux via l'API REST
+> (`lease4-get-all`).*
+
+Par défaut, Kea conserve les baux dans un fichier (`memfile`). Les stocker dans une base
+permet de les interroger en SQL et de les partager entre plusieurs serveurs.
+
+### 5.1 Création de la base et bascule du backend
+
+Création de la base de données depuis MariaDB :
+
+```sql
+sudo mariadb
+create database kea;
+```
+
+![Création de la base kea](captures/q5-mysql-et-api/01-creation-base.jpg)
+
+Création d'un utilisateur dédié, avec les droits limités à cette seule base :
+
+```sql
+create user 'kea'@'localhost' identified by 'passer123';
+grant all privileges on kea.* to 'kea'@'localhost';
+flush privileges;
+```
+
+![Création de l'utilisateur kea](captures/q5-mysql-et-api/02-creation-utilisateur.jpg)
+
+Le schéma de Kea contient des fonctions stockées, que MariaDB refuse de créer par défaut
+lorsque la journalisation binaire est active. L'autorisation est donnée avant l'initialisation :
+
+```sql
+set global log_bin_trust_function_creators = 1;
+```
+
+![Autorisation de création des fonctions](captures/q5-mysql-et-api/03-log-bin-trust.jpg)
+
+Le schéma est ensuite créé par l'outil `kea-admin`. L'opération se termine avec le statut `0`
+et la version de schéma `14.0` ; `show tables;` liste 54 tables, dont `lease4`.
+
+```bash
+sudo kea-admin db-init mysql -u kea -p 'passer123' -n kea
+```
+
+![Initialisation du schéma](captures/q5-mysql-et-api/04-db-init.jpg)
+
+Le bloc `lease-database` de `kea-dhcp4.conf` passe alors de `memfile` à `mysql` :
+
+![Bloc lease-database en mysql](captures/q5-mysql-et-api/05-conf-lease-database-mysql.png)
+
+Après une nouvelle demande du client, le bail est bien enregistré en base — adresse
+`192.168.10.50`, MAC `0A002700000D`, nom d'hôte `windows-client.`, expiration une heure après
+l'obtention :
+
+```bash
+sudo mariadb kea -e "select inet_ntoa(address), hex(hwaddr), hostname, expire from lease4;"
+```
+
+![Contenu de la table lease4](captures/q5-mysql-et-api/06-table-lease4.png)
+
+### 5.2 Activation de l'API REST
+
+La commande `lease4-get-all` n'est pas native : elle est fournie par la bibliothèque de hooks
+`lease_cmds`, qu'il faut d'abord localiser puis charger.
+
+```bash
+find / -name "libdhcp_lease_cmds.so" 2>/dev/null
+```
+
+![Localisation de la bibliothèque lease_cmds](captures/q5-mysql-et-api/07-recherche-lease-cmds.png)
+
+Deux ajouts sont faits dans le bloc `Dhcp4` : le `control-socket`, par lequel Kea recevra les
+commandes, et la bibliothèque dans `hooks-libraries`.
+
+![Socket de contrôle et bibliothèque de hooks](captures/q5-mysql-et-api/08-conf-socket-et-hooks.png)
+
+La validation confirme que le fichier reste correct et que la bibliothèque se charge sans
+erreur :
+
+```bash
+sudo kea-dhcp4 -t /etc/kea/kea-dhcp4.conf
+```
+
+![Validation avec les hooks chargés](captures/q5-mysql-et-api/09-validation-avec-hooks.png)
+
+Le socket de contrôle est un socket Unix, inaccessible depuis le réseau. L'agent
+`kea-ctrl-agent` fait le lien entre HTTP et ce socket :
+
+```bash
+sudo apt install kea-ctrl-agent
+```
+
+![Installation de l'agent de contrôle](captures/q5-mysql-et-api/10-installation-ctrl-agent.png)
+
+Sa configuration est vérifiée : écoute sur `127.0.0.1` port `8000`, et transmission vers le
+socket `/run/kea/kea4-ctrl-socket`.
+
+```bash
+sudo grep -E "http-host|http-port|socket-name" /etc/kea/kea-ctrl-agent.conf
+```
+
+![Configuration de l'agent](captures/q5-mysql-et-api/11-conf-agent.png)
+
+Les deux services sont relancés, puis leur état confirmé :
+
+```bash
+sudo systemctl restart kea-dhcp4-server
+sudo systemctl enable --now kea-dhcp4-server
+systemctl is-active kea-dhcp4-server kea-ctrl-agent
+```
+
+![Les deux services actifs](captures/q5-mysql-et-api/12-services-actifs.png)
+
+La présence du socket dans `/run/kea` confirme que Kea l'a bien créé au démarrage :
+
+```bash
+ls -l /run/kea
+```
+
+![Socket de contrôle créé](captures/q5-mysql-et-api/13-socket-de-controle.png)
+
+### 5.3 Interrogation des baux
+
+La requête est lancée depuis le serveur lui-même, l'agent n'écoutant que sur `127.0.0.1` :
+
+```bash
+curl -s -X POST -H "Content-Type: application/json" \
+  -d '{"command":"lease4-get-all","service":["dhcp4"]}' \
+  http://127.0.0.1:8000/ | python3 -m json.tool
+```
+
+![Réponse de lease4-get-all](captures/q5-mysql-et-api/14-lease4-get-all.png)
+
+La réponse porte `"result": 0` et `1 IPv4 lease(s) found`. Le bail renvoyé est celui du client
+réservé : `ip-address` `192.168.10.50`, `hw-address` `0a:00:27:00:00:0d`, `hostname`
+`windows-client.`, `subnet-id` 1, `valid-lft` 3600.
+
+Ces valeurs sont identiques à celles lues directement dans MySQL : l'API et la base décrivent
+le même bail, ce qui confirme que le backend a bien basculé.
 
 ---
 
 ## Conclusion
 
-Ce TP a permis de déployer un serveur **OpenSSH** sur Ubuntu, d'y accéder depuis un client
-Windows, de remplacer l'authentification par mot de passe par une **authentification par clés
-ED25519**, puis d'exploiter la connexion SSH comme **canal de transport** pour un service web
-au moyen d'une redirection de port.
+Les cinq questions du sujet ont été traitées. Le serveur Kea distribue le subnet
+`192.168.10.0/24` avec le pool `.100`–`.200` et une réservation liant la MAC
+`0a:00:27:00:00:0d` à `192.168.10.50`, hors pool. La capture Wireshark a montré le cycle
+Discover / Offer / Request / ACK avec l'adresse réservée dès l'Offer, et le poste Windows a
+reçu cette même adresse à chaque nouvelle demande. Après la bascule vers MySQL, le bail
+apparaît aussi bien dans la table `lease4` que dans la réponse de `lease4-get-all`.
 
-Au-delà de la manipulation, les étapes ont mis en évidence les mécanismes de confiance du
-protocole : la vérification de l'empreinte de l'hôte, qui protège contre l'usurpation de
-serveur, et la cryptographie asymétrique, qui évite de faire circuler un secret sur le réseau.
-L'exemple du tunnel rappelle enfin une distinction essentielle : la sécurité d'une
-communication tient au canal réellement utilisé, et non à ce qu'une page affiche.
+L'incident marquant a été l'absence de réponse du serveur, causée par un démarrage de Kea
+antérieur à l'attribution de l'adresse de `enp0s8` : l'ordre de démarrage compte autant que la
+configuration elle-même. Le diagnostic a tenu à l'enchaînement `tcpdump` puis `journalctl`, qui
+a permis de distinguer un problème réseau d'un problème de service.
+
+Deux limites subsistent. Le mot de passe de l'utilisateur MySQL figure en clair dans
+`kea-dhcp4.conf`, ce qui suppose au minimum de restreindre les droits de lecture sur ce
+fichier. Et l'adresse de `enp0s8`, posée par `ip addr add`, ne survit pas à un redémarrage :
+une configuration permanente éviterait que l'incident de la question 3 ne se reproduise.
 
 ---
 
@@ -355,8 +447,9 @@ communication tient au canal réellement utilisé, et non à ce qu'une page affi
 .
 ├── README.md
 └── captures/
-    ├── 01-installation-ssh/
-    ├── 02-connexion-client/
-    ├── 03-cles-ssh/
-    └── 04-tunnel-ssh/
+    ├── q1-installation-configuration/
+    ├── q2-validation-redemarrage/
+    ├── q3-cycle-dora/
+    ├── q4-reservation/
+    └── q5-mysql-et-api/
 ```
