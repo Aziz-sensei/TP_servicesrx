@@ -195,7 +195,7 @@ Wireshark est installé sur Windows, et la capture lancée sur l'interface Ether
 (VirtualBox Host-Only) avec le filtre `bootp`.
 
 Avant toute demande, la carte ne porte qu'une adresse `169.254.147.112` et n'a pas de
-passerelle : c'est une adresse **APIPA**, que Windows s'attribue lui-même faute de réponse
+passerelle : c'est une adresse **APIPA** (Automatic Private IP Addressing), que Windows s'attribue lui-même faute de réponse
 DHCP. Elle confirme qu'aucun serveur ne sert encore ce segment.
 
 ```bat
