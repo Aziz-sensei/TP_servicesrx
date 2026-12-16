@@ -45,6 +45,7 @@ captures affichées en place. Aucun téléchargement n'est nécessaire pour le c
 | 3 | **VNC** | Serveur TigerVNC, bureau XFCE, client RealVNC, sécurisation par tunnel SSH | [Ouvrir la branche `Tp_vnc`](../../tree/Tp_vnc) |
 | 4 | **noVNC** | Accès au bureau depuis un navigateur, Websockify, tunnel SSH | [Ouvrir la branche `tp_novnc`](../../tree/tp_novnc) |
 | 5 | **Kea DHCP** | Subnet et réservation MAC, cycle DORA, backend MySQL, API REST | [Ouvrir la branche `tp_keaDhcp`](../../tree/tp_keaDhcp) |
+| 6 | **DNS** | BIND9 : cache, zones directe et inverse, intégration Kea, serveur secondaire, sécurisation | [Ouvrir la branche `tp_dns`](../../tree/tp_dns) |
 
 > Les liens ci-dessus sont relatifs : ils continuent de fonctionner si le dépôt est renommé ou
 > transféré.
