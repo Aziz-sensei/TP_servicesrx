@@ -9,7 +9,7 @@
 ## Sommaire
 
 1. [Introduction](#introduction)
-2. [Mise en réseau des machines](#mise-en-réseau-des-machines)
+2. [Préparation des machines](#préparation-des-machines)
 3. [Partie 1 — Cache récursif](#partie-1--cache-récursif)
 4. [Partie 2 — Zone directe](#partie-2--zone-directe)
 5. [Partie 3 — Zone inverse](#partie-3--zone-inverse)
@@ -22,87 +22,136 @@
 
 ## Introduction
 
-Ce TP consiste à construire le service DNS complet d'un petit réseau : un serveur BIND9 qui
-résout les noms d'Internet et ceux du domaine `groupe17.lab`, un second serveur capable de
-prendre le relais, un serveur Kea qui distribue automatiquement la configuration aux clients,
-puis la sécurisation de l'ensemble.
+Ce TP met en place le service DNS complet du domaine `groupe17.lab` avec BIND9 : résolution et
+cache, zones directe et inverse, distribution par Kea, serveur secondaire, puis sécurisation. Les
+serveurs sont quatre VM Debian, et le client un PC Windows 11 situé sur un autre réseau.
 
-Le rapport suit les six parties du sujet. Pour chacune, il présente la configuration appliquée
-sur les serveurs, puis les vérifications faites depuis le poste client.
+**Plan d'adressage** (groupe 17, donc X = 17)
 
-**Plan d'adressage retenu** (groupe 17, donc X = 17)
-
-| Machine | Adresse | Rôle | Système |
-|---|---|---|---|
-| `ns1` | `192.168.17.10` | DNS primaire (BIND 9.18) | VM Debian 12 |
-| `ns2` | `192.168.17.11` | DNS secondaire (BIND 9.18) | VM Debian 12 |
-| `dhcp` | `192.168.17.5` | Serveur DHCP Kea | VM Debian 12 |
-| `srv-web` | `192.168.17.20` | SSH et noVNC | VM Debian 12 |
-| `client1` | `192.168.17.100`, par DHCP | Poste de test | PC physique Windows 11 |
+| Machine | Adresse | Rôle |
+|---|---|---|
+| `ns1` | `192.168.17.10` | DNS primaire (BIND 9.18) |
+| `ns2` | `192.168.17.11` | DNS secondaire (BIND 9.18) |
+| `dhcp` | `192.168.17.5` | Serveur DHCP Kea |
+| `srv-web` | `192.168.17.20` | SSH et noVNC |
+| `client1` | `192.168.17.100`, par DHCP | PC physique Windows 11 |
 
 **Répartition du travail**
 
-| | Côté serveurs (Aïssata) | Côté client (Aziz) |
-|---|---|---|
-| Machines | Les quatre VM Debian, hébergées sur son PC | Le PC Windows 11, qui joue `client1` |
-| Réseau | Connexion des VM au réseau commun | Création du réseau commun et attribution des adresses |
-| Configuration | Parties 1 à 3 sur `ns1`, noVNC sur `srv-web` | Lancement à distance, par SSH, des parties 4 à 6 |
-| Vérification | Test du pare-feu depuis une machine hors du LAN | Tests `dig`, `ping`, SSH et noVNC de chaque partie |
+| Aïssata — côté serveurs | Aziz — côté client |
+|---|---|
+| Création et préparation des quatre VM | Création du réseau commun, attribution des adresses |
+| BIND9 et zones sur `ns1` (parties 1 à 3), noVNC sur `srv-web` | Lancement à distance, par SSH, des parties 4 à 6 |
+| Tests depuis `ns1`, et depuis une machine hors du LAN | Tests de chaque partie depuis `client1` |
 
 Les configurations ont été appliquées par des scripts, fournis dans le dossier
-[`scripts/`](scripts/). Les extraits cités dans ce rapport en proviennent.
+[`scripts/`](scripts/). Les extraits cités plus bas en proviennent.
 
 ---
 
-## Mise en réseau des machines
+## Préparation des machines
 
-### Le problème
+### Clonage des VM
 
-Les VM se trouvaient chez l'une et le client chez l'autre, sur deux réseaux domestiques
-différents. Or le sujet demande un **même réseau** `192.168.17.0/24`, et le DHCP de la partie 4
-repose sur la diffusion (*broadcast*), qu'un routeur ne laisse pas passer.
+Les quatre serveurs sont des clones **intégraux** d'une même VM Debian 12. Le disque est copié lui
+aussi : chaque clone est indépendant, et la VM d'origine reste intacte.
 
-Nous avons donc relié les cinq machines avec **ZeroTier**, qui crée un réseau local virtuel par
-Internet. Il fonctionne au niveau Ethernet : les machines se comportent comme si elles étaient
-branchées sur le même commutateur, et la diffusion passe.
+![Clonage de la VM pour ns2](captures/00-preparation/01-clonage-vm.png)
 
-### Préparation du client
-
-Le poste Windows dispose de ZeroTier, de `dig` (par Ubuntu sous WSL) et d'un client SSH.
-L'essai vers `8.8.8.8` vérifie seulement que `dig` fonctionne :
-
-![Outils du client](captures/00-mise-en-reseau/01-outils-du-client.png)
-
-### Connexion des machines
-
-Chaque VM rejoint le réseau avec son identifiant. Le réseau est privé : une machine qui le
-rejoint reste sans accès tant qu'elle n'a pas été autorisée.
+Un clone hérite du nom et des identifiants de l'original. Il faut donc lui donner une nouvelle
+identité, ici pour `ns1` :
 
 ```bash
+sudo hostnamectl set-hostname ns1
+sudo sed -i 's/\baissata\b/ns1/g' /etc/hosts
+sudo rm /etc/machine-id && sudo systemd-machine-id-setup
+sudo rm /etc/ssh/ssh_host_* && sudo dpkg-reconfigure openssh-server
+sudo reboot
+```
+
+| Élément changé | Pourquoi |
+|---|---|
+| Nom de la machine et `/etc/hosts` | Distinguer les serveurs entre eux |
+| `machine-id` | Deux machines au même identifiant peuvent être confondues, notamment par un serveur DHCP |
+| Clés SSH du serveur | Sinon toutes les VM présenteraient la même empreinte au client |
+
+![Nouvelle identité de ns1](captures/00-preparation/02-ns1-nouvelle-identite.png)
+
+Après le redémarrage, le nom est bien pris en compte :
+
+![Nom de ns1 vérifié](captures/00-preparation/03-ns1-nom-verifie.png)
+
+La mémoire de `ns1` a été portée à 2,9 Gio, ce qui laisse de la marge à BIND9 :
+
+![Mémoire de ns1](captures/00-preparation/04-ns1-memoire.png)
+
+La même procédure est appliquée aux autres VM, comme ici sur `dhcp`. La première suppression des
+clés échoue à cause d'une faute de frappe (`§ssh_host_*`), et la commande est relancée :
+
+![Nouvelle identité de dhcp](captures/00-preparation/05-dhcp-nouvelle-identite.png)
+
+Sur `ns2`, on vérifie que l'adresse MAC (`08:00:27:77:76:79`) diffère de celle de `ns1`
+(`08:00:27:6a:4e:47`), ce qui évite un conflit sur le réseau :
+
+![Nom et adresse MAC de ns2](captures/00-preparation/06-ns2-nom-et-adresse-mac.png)
+
+### Un réseau commun avec ZeroTier
+
+Les VM et le client se trouvaient chez deux personnes différentes. Or le sujet demande un **même
+réseau** `192.168.17.0/24`, et le DHCP de la partie 4 repose sur la diffusion (*broadcast*), qu'un
+routeur ne laisse pas passer.
+
+**ZeroTier** crée un réseau local virtuel par Internet. Il fonctionne au niveau Ethernet : les
+machines se comportent comme si elles étaient branchées sur le même commutateur.
+
+```bash
+curl -s https://install.zerotier.com | sudo bash
 sudo zerotier-cli join 08752e18b1c8836a
 sudo zerotier-cli info
 ```
 
-![ns1 rejoint le réseau](captures/00-mise-en-reseau/02-ns1-rejoint-le-reseau.jpg)
+L'installation génère l'identifiant de la machine, ici `43c4a1935f` pour `ns1` :
 
-![srv-web rejoint le réseau](captures/00-mise-en-reseau/03-srv-web-rejoint-le-reseau.png)
+![Identifiant ZeroTier de ns1](captures/00-preparation/07-ns1-identite-zerotier.png)
 
-![ns2 rejoint le réseau](captures/00-mise-en-reseau/04-ns2-rejoint-le-reseau.jpg)
+Chaque VM rejoint ensuite le réseau :
 
-![dhcp rejoint le réseau](captures/00-mise-en-reseau/05-dhcp-rejoint-le-reseau.jpg)
+![ns1 rejoint le réseau](captures/00-preparation/08-ns1-rejoint-le-reseau.png)
 
-Le client a d'abord reçu l'adresse provisoire `192.168.17.200`, en attendant que Kea lui en
-distribue une à la partie 4 :
+![srv-web rejoint le réseau](captures/00-preparation/09-srv-web-rejoint-le-reseau.png)
 
-![Adresse provisoire du client](captures/00-mise-en-reseau/06-client-adresse-provisoire.png)
+![ns2 rejoint le réseau](captures/00-preparation/10-ns2-rejoint-le-reseau.png)
 
-Une fois les quatre VM autorisées, le client les joint toutes :
+![dhcp rejoint le réseau](captures/00-preparation/11-dhcp-rejoint-le-reseau.png)
 
-![Ping des serveurs, début](captures/00-mise-en-reseau/07-ping-des-serveurs-1.png)
+Le réseau est privé : une machine reste sans accès tant que son identifiant n'a pas été autorisé
+dans l'interface d'administration. C'est aussi là que son adresse `192.168.17.x` lui est
+attribuée. Elle apparaît alors sur une interface `ztcdcong63`, à côté de `enp0s3` qui reste
+reliée à la box :
 
-![Ping des serveurs, fin](captures/00-mise-en-reseau/08-ping-des-serveurs-2.png)
+![Les deux réseaux de ns1](captures/00-preparation/12-ns1-deux-interfaces.png)
 
-> **Remarque sur les captures :** les commandes du client sont regroupées dans le script
+![Les deux réseaux de srv-web](captures/00-preparation/13-srv-web-deux-interfaces.png)
+
+### Le poste client
+
+Le PC Windows dispose de ZeroTier, de `dig` (par Ubuntu sous WSL) et d'un client SSH. L'essai vers
+`8.8.8.8` vérifie seulement que `dig` fonctionne :
+
+![Outils du client](captures/00-preparation/14-outils-du-client.png)
+
+Il a d'abord reçu l'adresse provisoire `192.168.17.200`, en attendant que Kea lui en distribue une
+à la partie 4 :
+
+![Adresse provisoire du client](captures/00-preparation/15-client-adresse-provisoire.png)
+
+Les quatre serveurs répondent au client :
+
+![Ping des serveurs, début](captures/00-preparation/16-ping-des-serveurs-1.png)
+
+![Ping des serveurs, fin](captures/00-preparation/17-ping-des-serveurs-2.png)
+
+> **Remarque sur les captures :** les tests du client sont regroupés dans le script
 > [`tests-client.ps1`](scripts/client/tests-client.ps1). Il affiche chaque commande lancée, sa
 > sortie réelle, puis un verdict `[OK]` ou `[ECHEC]`.
 
@@ -148,7 +197,15 @@ options {
 
 ### 1.2 Comparaison des temps de réponse
 
-La même requête est lancée deux fois de suite depuis le client :
+**Depuis `ns1`**, la même requête passe de 11 ms à 0 ms :
+
+```bash
+dig @127.0.0.1 www.google.com | grep "Query time"
+```
+
+![Deux requêtes depuis ns1](captures/01-cache-recursif/01-ns1-deux-requetes.png)
+
+**Depuis le client**, sur un nom que `ns1` n'a pas encore en mémoire, l'écart est bien plus net :
 
 ```bash
 dig @192.168.17.10 www.kernel.org A
@@ -157,21 +214,21 @@ dig @192.168.17.10 www.kernel.org A
 Première requête, **1884 ms** : `ns1` ne connaît pas la réponse et doit la demander au
 redirecteur.
 
-![Première requête](captures/01-cache-recursif/01-premiere-requete.png)
+![Première requête](captures/01-cache-recursif/02-client-premiere-requete.png)
 
 Seconde requête, **15 ms** :
 
-![Seconde requête](captures/01-cache-recursif/02-seconde-requete.png)
+![Seconde requête](captures/01-cache-recursif/03-client-seconde-requete.png)
 
-| Requête | Query time | Origine de la réponse |
+| Test | 1<sup>re</sup> requête (redirecteur) | 2<sup>e</sup> requête (cache) |
 |---|---|---|
-| 1<sup>re</sup> | 1884 ms | Redirecteur, sur Internet |
-| 2<sup>e</sup> | 15 ms | Cache de `ns1` |
+| Depuis `ns1`, `www.google.com` | 11 ms | 0 ms |
+| Depuis le client, `www.kernel.org` | 1884 ms | 15 ms |
 
-Les 15 ms restantes correspondent au trajet entre le client et `ns1` : c'est le temps d'un
-simple ping entre les deux machines. La recherche elle-même ne coûte plus rien. Le TTL du
-premier enregistrement est aussi passé de 60 à 59 secondes, signe que la réponse vient du cache
-et qu'elle y vieillit.
+Le 0 ms mesuré sur `ns1` montre que la recherche ne coûte plus rien une fois la réponse en cache.
+Les 15 ms du client correspondent donc au seul trajet jusqu'à `ns1` : c'est le temps d'un ping
+entre les deux machines. Le TTL du premier enregistrement est aussi passé de 60 à 59 secondes,
+signe que la réponse vieillit dans le cache.
 
 ---
 
@@ -223,40 +280,80 @@ novnc   IN  CNAME   srv-web
 > **Point important :** le point final des noms complets est obligatoire. Sans lui, BIND ajoute
 > le nom de la zone, et `ns1.groupe17.lab` deviendrait `ns1.groupe17.lab.groupe17.lab`.
 
-La syntaxe est validée avant chaque rechargement du service :
+Le script [`ns1-bind9.sh`](scripts/serveurs/ns1-bind9.sh) est déposé sur `ns1`. Il installe BIND9,
+écrit les fichiers des parties 1 à 3, les valide, puis démarre le service :
+
+![Script déposé sur ns1](captures/02-zone-directe/01-script-sur-ns1.png)
 
 ```bash
-sudo named-checkconf
-sudo named-checkzone groupe17.lab /etc/bind/zones/db.groupe17.lab
+sudo bash ns1-bind9.sh
 ```
 
-Le script qui modifie la zone en partie 5 relance cette validation. Sa capture montre la réponse
-`loaded serial 2026121602` puis `OK`
-([voir partie 5](#52-modification-de-la-zone-et-propagation)).
+La validation demandée par le sujet repose sur ces commandes :
+
+```bash
+named-checkconf
+named-checkzone groupe17.lab /etc/bind/zones/db.groupe17.lab
+named-checkzone 17.168.192.in-addr.arpa /etc/bind/zones/db.192.168.17
+```
+
+![Validation des zones et démarrage de BIND9](captures/02-zone-directe/02-validation-et-demarrage.png)
+
+Les **deux zones** sont chargées avec le serial `2026121601` et déclarées `OK`. Le service `named`
+est `active (running)`, et ses trois premières réponses sont justes : un nom du domaine, une
+adresse inverse et un nom d'Internet.
 
 ### 2.2 Tests avec dig
 
-Chaque type d'enregistrement est interrogé depuis le client. L'indicateur `aa` (*authoritative
-answer*) montre que `ns1` répond avec sa propre zone, et non depuis un cache.
+Les enregistrements sont d'abord interrogés depuis `ns1` :
 
-![SOA et NS](captures/02-zone-directe/01-tests-dig-1.png)
+![Tests dig depuis ns1](captures/02-zone-directe/03-ns1-tests-dig.png)
 
-![MX et TXT](captures/02-zone-directe/02-tests-dig-2.png)
+Les alias `ssh` et `novnc` renvoient bien vers `srv-web`, puis vers son adresse `192.168.17.20`.
 
-![Enregistrements A et CNAME](captures/02-zone-directe/03-tests-dig-3.png)
+Les mêmes tests sont refaits depuis le client, ce qui prouve que le service est accessible par le
+réseau. L'indicateur `aa` (*authoritative answer*) montre que `ns1` répond avec sa propre zone, et
+non depuis un cache.
 
-![Fin des tests et bilan](captures/02-zone-directe/04-tests-dig-4.png)
+![SOA et NS](captures/02-zone-directe/04-client-tests-dig-1.png)
 
-### 2.3 Utilisation par Windows
+![MX et TXT](captures/02-zone-directe/05-client-tests-dig-2.png)
 
-`dig` interroge directement `ns1`. Pour que le navigateur et SSH en profitent aussi, il faut que
-**Windows** utilise ce serveur. En attendant Kea, les DNS `192.168.17.10` et `192.168.17.11` ont
-été saisis à la main sur la seule carte ZeroTier, avec
-[`config-client.ps1`](scripts/client/config-client.ps1) : la carte Wi-Fi n'a pas été modifiée.
+![Enregistrements A et CNAME](captures/02-zone-directe/06-client-tests-dig-3.png)
+
+![Fin des tests et bilan](captures/02-zone-directe/07-client-tests-dig-4.png)
+
+### 2.3 Utiliser ce DNS sur les machines
+
+`dig` interroge directement `ns1`. Pour que les autres programmes en profitent, chaque système doit
+utiliser ce serveur.
+
+**Sur le client Windows**, le navigateur et SSH en ont besoin. En attendant Kea, les DNS
+`192.168.17.10` et `192.168.17.11` ont été saisis à la main sur la seule carte ZeroTier, avec
+[`config-client.ps1`](scripts/client/config-client.ps1). La carte Wi-Fi n'a pas été modifiée.
 
 Windows résout alors l'alias `ssh` vers `srv-web`, puis joint la machine par son nom :
 
-![Résolution et ping depuis Windows](captures/02-zone-directe/05-resolution-depuis-windows.png)
+![Résolution et ping depuis Windows](captures/02-zone-directe/08-resolution-depuis-windows.png)
+
+**Sur `ns1`**, `/etc/resolv.conf` désignait encore la box (`192.168.1.1`). La commande `resolvectl`
+étant absente, c'est NetworkManager qui gère ce fichier :
+
+![ns1 utilise encore le DNS de la box](captures/02-zone-directe/09-ns1-dns-de-la-box.png)
+
+Le réglage est donc fait avec `nmcli`, car une modification à la main du fichier serait écrasée :
+
+```bash
+sudo nmcli connection modify "Wired connection 1" ipv4.dns "192.168.17.10" \
+  ipv4.dns-search "groupe17.lab" ipv4.ignore-auto-dns yes
+sudo nmcli connection up "Wired connection 1"
+cat /etc/resolv.conf
+```
+
+![ns1 utilise son propre DNS](captures/02-zone-directe/10-ns1-utilise-son-propre-dns.png)
+
+`ns1` interroge désormais son propre serveur. En contrepartie, si `named` s'arrête, `ns1` ne résout
+plus aucun nom.
 
 ### 2.4 Connexion par nom en SSH
 
@@ -264,7 +361,7 @@ Windows résout alors l'alias `ssh` vers `srv-web`, puis joint la machine par so
 ssh aissata@ssh.groupe17.lab
 ```
 
-![Connexion SSH par nom](captures/02-zone-directe/06-connexion-ssh-par-nom.png)
+![Connexion SSH par nom](captures/02-zone-directe/11-connexion-ssh-par-nom.png)
 
 L'invite finale `aissata@srv-web` confirme que l'alias mène à la bonne machine.
 
@@ -272,13 +369,13 @@ L'invite finale `aissata@srv-web` confirme que l'alias mène à la bonne machine
 
 La page `http://novnc.groupe17.lab:6080/vnc.html` s'affichait, mais la connexion échouait :
 
-![Échec de connexion noVNC](captures/02-zone-directe/07-novnc-echec.png)
+![Échec de connexion noVNC](captures/02-zone-directe/12-novnc-echec.png)
 
 La page étant servie, le DNS et la passerelle web fonctionnaient. Le problème se situait
 derrière, au niveau du bureau virtuel. Le journal du service `bureau-vnc` montrait un
 redémarrage en boucle :
 
-![Redémarrages en boucle du bureau virtuel](captures/02-zone-directe/08-journal-bureau-vnc.png)
+![Redémarrages en boucle du bureau virtuel](captures/02-zone-directe/13-journal-bureau-vnc.png)
 
 Deux causes se cumulaient :
 
@@ -295,7 +392,7 @@ Deux causes se cumulaient :
 
 `ns1` était presque dans le même état, avec 54 Mo libres :
 
-![Disque de ns1 presque plein](captures/02-zone-directe/09-disque-plein-ns1.png)
+![Disque de ns1 presque plein](captures/02-zone-directe/14-disque-plein-ns1.png)
 
 Les paquets téléchargés et gardés par `apt` ont été supprimés sur les deux VM. Il restait ensuite
 758 Mo libres sur `srv-web` et 913 Mo sur `ns1` :
@@ -312,7 +409,7 @@ ss -ltn | grep -E '5907|6080'
 
 Le bureau de `srv-web` s'ouvre ensuite dans le navigateur, par son nom :
 
-![Connexion noVNC par nom](captures/02-zone-directe/10-connexion-novnc-par-nom.png)
+![Connexion noVNC par nom](captures/02-zone-directe/15-connexion-novnc-par-nom.png)
 
 ---
 
@@ -633,23 +730,14 @@ révèlent aussi des requêtes que l'utilisateur n'a pas faites lui-même.
 
 ## Conclusion
 
-Les six parties du sujet ont été traitées. `ns1` résout les noms d'Internet avec un cache, qui
-fait passer la réponse de 1884 à 15 ms, et fait autorité sur `groupe17.lab` dans les deux sens.
-Kea distribue au client son adresse, ses DNS et son domaine, ce qui permet d'écrire simplement
-`srv-web`. `ns2` reçoit seul les modifications et a pris le relais pendant l'arrêt de `ns1`, sans
-que le client s'en aperçoive. Enfin, les transferts sont signés, la version masquée, le port 53
-fermé aux machines extérieures et les tentatives refusées journalisées.
+Les six parties du sujet ont été traitées et vérifiées, depuis les serveurs comme depuis le client.
+`ns1` répond plus vite grâce à son cache et fait autorité sur `groupe17.lab`, Kea configure
+`client1` automatiquement, et `ns2` prend le relais quand `ns1` s'arrête. Les transferts sont
+signés, et le port 53 est fermé aux machines extérieures.
 
-L'incident marquant a été l'échec de noVNC. Le message du navigateur orientait vers un problème
-de connexion, alors que la cause principale était un disque plein. Remonter la chaîne maillon par
-maillon, du DNS à la passerelle web puis au bureau virtuel, a permis de la trouver.
-
-Trois limites subsistent. Les quatre VM tournent sur le même PC : `ns2` protège d'une panne du
-service sur `ns1`, pas d'une panne de ce PC. noVNC est servi en HTTP et n'est protégé que par le
-chiffrement de ZeroTier ; un tunnel SSH, vu lors d'un TP précédent, ou du HTTPS serait préférable
-ailleurs. Enfin, les journaux de requêtes enregistrent tous les noms demandés par le client, y
-compris sa navigation personnelle : en situation réelle, leur accès et leur durée de conservation
-devraient être encadrés.
+L'incident de noVNC nous a surtout appris à remonter une panne maillon par maillon : le message du
+navigateur évoquait la connexion, alors que le disque était plein. Une limite demeure : les quatre
+VM tournent sur le même PC, donc `ns2` protège d'une panne de `ns1`, mais pas d'une panne de ce PC.
 
 ---
 
@@ -659,7 +747,7 @@ devraient être encadrés.
 .
 ├── README.md
 ├── captures/
-│   ├── 00-mise-en-reseau/
+│   ├── 00-preparation/
 │   ├── 01-cache-recursif/
 │   ├── 02-zone-directe/
 │   ├── 03-zone-inverse/
